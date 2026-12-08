@@ -28,7 +28,34 @@ const ANALYSIS_MSGS = [
 const MAX_FRAMES = 60;
 const DEFAULT_FRAMES = 30;
 
-// ─── Error Boundary (for SampleBar) ──────────────────────────────────────
+// ─── Error Boundaries ─────────────────────────────────────────────────────
+
+class ResultsErrorBoundary extends React.Component {
+  state = { error: null };
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error) {
+    console.error('Results render error:', error);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="dg-error">
+          <AlertTriangle size={16} />
+          <div>
+            <div className="dg-err-title">Could not display analysis results</div>
+            <div className="dg-err-msg">{this.state.error.message}</div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 class SampleBarErrorBoundary extends React.Component {
   state = { hasError: false };
@@ -71,6 +98,7 @@ export default function App() {
   const [msgIdx, setMsgIdx] = useState(0);
   const [result, setResult] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [selectedHeatmapFrame, setSelectedHeatmapFrame] = useState(null);
 
   // ── Health check ──
   useEffect(() => {
@@ -126,6 +154,7 @@ export default function App() {
     setFrameCount(DEFAULT_FRAMES);
     setUploadPct(0);
     setErrorMsg('');
+    setSelectedHeatmapFrame(null);
   };
 
   const isLoading = phase === 'uploading' || phase === 'analysing';
@@ -215,11 +244,22 @@ export default function App() {
 
         {/* Results */}
         {phase === 'done' && result && (
-          <div className="dg-results">
-            <VerdictBanner result={result} />
-            <FrameChart frames={result.frames} threshold={result.threshold_used ?? 0.5} />
-            <HeatmapGrid frames={result.frames} />
-          </div>
+          <ResultsErrorBoundary>
+            <div className="dg-results">
+              <VerdictBanner result={result} />
+              <FrameChart
+                frames={result.frames}
+                threshold={result.threshold_used ?? 0.5}
+                onSelectFrame={setSelectedHeatmapFrame}
+              />
+              <HeatmapGrid
+                frames={result.frames}
+                threshold={result.threshold_used ?? 0.5}
+                selectedFrameIndex={selectedHeatmapFrame}
+                onSelectFrame={setSelectedHeatmapFrame}
+              />
+            </div>
+          </ResultsErrorBoundary>
         )}
 
         {/* How it works – idle only */}

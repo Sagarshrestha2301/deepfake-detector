@@ -1,12 +1,13 @@
 /**
  * HeatmapGrid.jsx
- * 4‑column responsive grid of Grad‑CAM heatmap thumbnails.
- * Click a cell to open a true fullscreen lightbox with arrow navigation,
- * click-to-advance on the image itself, and a thumbnail filmstrip.
+ * Minimalist 4-column Grad-CAM explainability grid with an uncluttered
+ * frosted-glass lightbox supporting click, keyboard, swipe/drag, and
+ * thumbnail filmstrip navigation.
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { X, ChevronLeft, ChevronRight, ZoomIn } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { X, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
 
 const FILTERS = [
   { id: 'all', label: 'All' },
@@ -15,83 +16,147 @@ const FILTERS = [
 ];
 
 const SORTS = [
-  { id: 'prob_desc', label: 'P(fake) high → low' },
-  { id: 'prob_asc', label: 'P(fake) low → high' },
-  { id: 'frame_asc', label: 'Frame order' },
+  { id: 'prob_desc', label: 'Highest fake risk' },
+  { id: 'prob_asc', label: 'Lowest fake risk' },
+  { id: 'frame_asc', label: 'Timeline order' },
 ];
 
-export function HeatmapGrid({ frames }) {
-  const [lightboxIndex, setLightboxIndex] = useState(null);
+export function HeatmapGrid({
+  frames = [],
+  threshold = 0.5,
+  selectedFrameIndex,
+  onSelectFrame,
+}) {
+  const [internalFrameIndex, setInternalFrameIndex] = useState(null);
   const [filter, setFilter] = useState('all');
   const [sortBy, setSortBy] = useState('prob_desc');
+  const cellRefs = useRef(new Map());
+  const returnFocusIndexRef = useRef(null);
 
-  // Apply filter and sort
+  const isControlled = onSelectFrame !== undefined;
+  const activeFrameIndex = isControlled ? selectedFrameIndex : internalFrameIndex;
+  const setActiveFrameIndex = isControlled ? onSelectFrame : setInternalFrameIndex;
+
+  const fakeCount = frames.filter((f) => f.prediction === 'FAKE').length;
+  const realCount = frames.length - fakeCount;
+
+  const sortFrames = useCallback(
+    (list) =>
+      [...list].sort((a, b) => {
+        if (sortBy === 'prob_asc') return a.fake_prob - b.fake_prob;
+        if (sortBy === 'frame_asc') return a.frame_index - b.frame_index;
+        return b.fake_prob - a.fake_prob;
+      }),
+    [sortBy]
+  );
+
   const filtered = frames.filter((f) => {
     if (filter === 'fake') return f.prediction === 'FAKE';
     if (filter === 'real') return f.prediction === 'REAL';
     return true;
   });
 
-  const sorted = [...filtered].sort((a, b) => {
-    if (sortBy === 'prob_asc') return a.fake_prob - b.fake_prob;
-    if (sortBy === 'frame_asc') return a.frame_index - b.frame_index;
-    return b.fake_prob - a.fake_prob; // prob_desc default
-  });
+  const sorted = sortFrames(filtered);
 
-  const fakeCount = frames.filter((f) => f.prediction === 'FAKE').length;
-  const realCount = frames.length - fakeCount;
+  const lightboxFrames =
+    activeFrameIndex != null && !sorted.some((f) => f.frame_index === activeFrameIndex)
+      ? sortFrames(frames)
+      : sorted;
 
-  const openLightbox = useCallback((index) => {
-    setLightboxIndex(index);
-  }, []);
+  const lightboxIndex =
+    activeFrameIndex != null
+      ? lightboxFrames.findIndex((f) => f.frame_index === activeFrameIndex)
+      : -1;
+
+  const openLightbox = useCallback(
+    (frameIndex) => {
+      returnFocusIndexRef.current = frameIndex;
+      setActiveFrameIndex(frameIndex);
+    },
+    [setActiveFrameIndex]
+  );
+
   const closeLightbox = useCallback(() => {
-    setLightboxIndex(null);
-  }, []);
+    const frameIdx = returnFocusIndexRef.current ?? activeFrameIndex;
+    setActiveFrameIndex(null);
+    returnFocusIndexRef.current = null;
+    if (frameIdx != null) {
+      requestAnimationFrame(() => {
+        cellRefs.current.get(frameIdx)?.focus();
+      });
+    }
+  }, [activeFrameIndex, setActiveFrameIndex]);
+
+  const goToIndex = useCallback(
+    (nextIndex) => {
+      if (!lightboxFrames.length) return;
+      const wrapped =
+        ((nextIndex % lightboxFrames.length) + lightboxFrames.length) %
+        lightboxFrames.length;
+      setActiveFrameIndex(lightboxFrames[wrapped].frame_index);
+    },
+    [lightboxFrames, setActiveFrameIndex]
+  );
+
   const goPrev = useCallback(() => {
-    setLightboxIndex((i) => (i > 0 ? i - 1 : sorted.length - 1));
-  }, [sorted.length]);
+    if (lightboxIndex < 0 || !lightboxFrames.length) return;
+    const prev = (lightboxIndex - 1 + lightboxFrames.length) % lightboxFrames.length;
+    setActiveFrameIndex(lightboxFrames[prev].frame_index);
+  }, [lightboxIndex, lightboxFrames, setActiveFrameIndex]);
+
   const goNext = useCallback(() => {
-    setLightboxIndex((i) => (i < sorted.length - 1 ? i + 1 : 0));
-  }, [sorted.length]);
+    if (lightboxIndex < 0 || !lightboxFrames.length) return;
+    const next = (lightboxIndex + 1) % lightboxFrames.length;
+    setActiveFrameIndex(lightboxFrames[next].frame_index);
+  }, [lightboxIndex, lightboxFrames, setActiveFrameIndex]);
 
   return (
-    <div className="heatmap-section animate-fade-up">
-      <div className="heatmap-header">
-        <div>
-          <p className="section-eyebrow">Explainability</p>
-          <h3 className="section-title">Grad‑CAM heatmaps</h3>
-          <p className="section-sub">
-            {frames.length} evenly‑spaced frames. Warm regions indicate areas
-            most influential for the <strong>FAKE</strong> prediction. Click any
-            frame to view it full size.
+    <section className="hm-section" aria-labelledby="hm-heading">
+      {/* Minimal Header + Inline Gradient Scale */}
+      <div className="hm-header">
+        <div className="hm-header__copy">
+          <p className="hm-eyebrow">Explainability</p>
+          <h3 id="hm-heading" className="hm-title">
+            Grad‑CAM heatmaps
+          </h3>
+          <p className="hm-sub">
+            {frames.length} evenly‑spaced frames. Warm regions highlight areas
+            influencing a fake score. Click any frame to inspect full size.
           </p>
+        </div>
+
+        <div className="hm-legend" aria-label="Grad-CAM attention scale from low to high">
+          <span className="hm-legend__label">Low</span>
+          <div className="hm-legend__bar" aria-hidden="true" />
+          <span className="hm-legend__label">High influence</span>
         </div>
       </div>
 
-      {/* Controls */}
-      <div className="heatmap-controls">
-        <div className="heatmap-filters" role="tablist" aria-label="Filter frames">
+      {/* Clean Filter & Sort Controls */}
+      <div className="hm-controls">
+        <div className="hm-filters" role="tablist" aria-label="Filter frames by prediction">
           {FILTERS.map((f) => {
-            const count = f.id === 'fake' ? fakeCount : f.id === 'real' ? realCount : frames.length;
+            const count =
+              f.id === 'fake' ? fakeCount : f.id === 'real' ? realCount : frames.length;
+            const active = filter === f.id;
             return (
               <button
                 key={f.id}
+                type="button"
                 role="tab"
-                aria-selected={filter === f.id}
-                className={`heatmap-filter-btn heatmap-filter-btn--${f.id} ${
-                  filter === f.id ? 'is-active' : ''
-                }`}
+                aria-selected={active}
+                className={`hm-filter-btn hm-filter-btn--${f.id} ${active ? 'is-active' : ''}`}
                 onClick={() => setFilter(f.id)}
               >
-                {f.label}
-                <span className="heatmap-filter-btn__count">{count}</span>
+                <span>{f.label}</span>
+                <span className="hm-filter-btn__count">{count}</span>
               </button>
             );
           })}
         </div>
 
         <select
-          className="heatmap-sort-select"
+          className="hm-sort-select"
           value={sortBy}
           onChange={(e) => setSortBy(e.target.value)}
           aria-label="Sort frames"
@@ -104,650 +169,802 @@ export function HeatmapGrid({ frames }) {
         </select>
       </div>
 
-      {/* Grid */}
+      {/* Grid or Actionable Empty State */}
       {sorted.length === 0 ? (
-        <p className="heatmap-empty">No frames match this filter.</p>
+        <div className="hm-empty" role="status">
+          <p className="hm-empty__title">
+            No {filter === 'fake' ? 'fake' : 'real'} frames
+          </p>
+          <p className="hm-empty__desc">
+            {filter === 'fake'
+              ? `All ${frames.length} frames scored below the ${(threshold * 100).toFixed(0)}% threshold.`
+              : `All ${frames.length} frames scored at or above the ${(threshold * 100).toFixed(0)}% threshold.`}
+          </p>
+          <button
+            type="button"
+            className="hm-empty__btn"
+            onClick={() => setFilter('all')}
+          >
+            <RotateCcw size={13} />
+            Show all {frames.length} frames
+          </button>
+        </div>
       ) : (
-        <div className="heatmap-grid">
-          {sorted.map((frame, idx) => (
+        <div className="hm-grid">
+          {sorted.map((frame) => (
             <HeatmapCell
               key={frame.frame_index}
               frame={frame}
-              onClick={() => openLightbox(idx)}
+              buttonRef={(el) => {
+                if (el) cellRefs.current.set(frame.frame_index, el);
+                else cellRefs.current.delete(frame.frame_index);
+              }}
+              onClick={() => openLightbox(frame.frame_index)}
             />
           ))}
         </div>
       )}
 
-      {/* Lightbox */}
-      {lightboxIndex !== null && sorted.length > 0 && (
-        <Lightbox
-          frames={sorted}
-          index={lightboxIndex}
-          onClose={closeLightbox}
-          onPrev={goPrev}
-          onNext={goNext}
-          onJump={setLightboxIndex}
-        />
-      )}
-    </div>
+      {/* Viewport-Portaled Minimalist Lightbox */}
+      {lightboxIndex >= 0 &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <Lightbox
+            frames={lightboxFrames}
+            totalAllFrames={frames.length}
+            index={lightboxIndex}
+            onClose={closeLightbox}
+            onPrev={goPrev}
+            onNext={goNext}
+            onSelect={goToIndex}
+          />,
+          document.body
+        )}
+    </section>
   );
 }
 
-// ─── Cell Component ───────────────────────────────────────────────────────
+// ─── Minimal Grid Cell ───────────────────────────────────────────────────
 
-function HeatmapCell({ frame, onClick }) {
+function HeatmapCell({ frame, onClick, buttonRef }) {
   const isFake = frame.prediction === 'FAKE';
   const pct = (frame.fake_prob * 100).toFixed(1);
 
   return (
     <button
-      className={`heatmap-cell ${isFake ? 'heatmap-cell--fake' : 'heatmap-cell--real'}`}
+      ref={buttonRef}
+      type="button"
+      className={`hm-cell ${isFake ? 'hm-cell--fake' : ''}`}
       onClick={onClick}
-      title={`Frame ${frame.frame_index + 1} — P(fake) ${pct}% — click to view full size`}
+      aria-label={`Inspect frame ${frame.frame_index + 1}, ${frame.prediction}, ${pct}% fake probability`}
     >
-      <div className="heatmap-cell__img-wrap">
+      <div className="hm-cell__img-wrap">
         <img
           src={`data:image/png;base64,${frame.heatmap_b64}`}
-          alt={`Frame ${frame.frame_index + 1} heatmap`}
-          className="heatmap-cell__img"
+          alt={`Frame ${frame.frame_index + 1} Grad-CAM heatmap`}
+          className="hm-cell__img"
           loading="lazy"
         />
-        <div className="heatmap-cell__hover">
-          <ZoomIn size={20} strokeWidth={1.5} />
-        </div>
-        {/* Status badge */}
-        <span className={`heatmap-cell__badge heatmap-cell__badge--${isFake ? 'fake' : 'real'}`}>
-          {isFake ? 'FAKE' : 'REAL'}
-        </span>
       </div>
 
-      <div className="heatmap-cell__footer">
-        <span className="heatmap-cell__frame">Frame {frame.frame_index + 1}</span>
-        <span
-          className="heatmap-cell__prob"
-          style={{ color: isFake ? 'var(--accent-fake)' : 'var(--accent-real)' }}
-        >
-          {pct}%
+      <div className="hm-cell__footer">
+        <span className="hm-cell__frame">Frame {frame.frame_index + 1}</span>
+        <span className={`hm-cell__status ${isFake ? 'is-fake' : 'is-real'}`}>
+          <span className="hm-cell__dot" aria-hidden="true" />
+          {isFake ? `FAKE ${pct}%` : `${pct}%`}
         </span>
       </div>
     </button>
   );
 }
 
-// ─── Lightbox Component ──────────────────────────────────────────────────
+// ─── Minimalist Frosted-Glass Lightbox ───────────────────────────────────
 
-function Lightbox({ frames, index, onClose, onPrev, onNext, onJump }) {
+function Lightbox({
+  frames,
+  totalAllFrames,
+  index,
+  onClose,
+  onPrev,
+  onNext,
+  onSelect,
+}) {
   const frame = frames[index];
   const isFake = frame.prediction === 'FAKE';
   const pct = (frame.fake_prob * 100).toFixed(1);
   const total = frames.length;
-  const filmstripRef = useRef(null);
 
-  // Keyboard navigation
-  useEffect(() => {
-    const handleKey = (e) => {
-      if (e.key === 'ArrowLeft') onPrev();
-      else if (e.key === 'ArrowRight') onNext();
-      else if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [onPrev, onNext, onClose]);
+  const dialogRef = useRef(null);
+  const closeBtnRef = useRef(null);
+  const dragStartRef = useRef(null);
 
-  // Lock background scroll while open
+  const [dragOffset, setDragOffset] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Lock page scroll & move focus into dialog
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    closeBtnRef.current?.focus();
+
     return () => {
       document.body.style.overflow = prevOverflow;
     };
   }, []);
 
-  // Keep the active thumbnail in view in the filmstrip
+  // Keyboard navigation + focus trap (WCAG 2.1 AA)
   useEffect(() => {
-    const el = filmstripRef.current?.querySelector('[data-active="true"]');
-    if (el) el.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
-  }, [index]);
+    const handleKey = (e) => {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        onPrev();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        onNext();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        onSelect(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        onSelect(total - 1);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === 'Tab' && dialogRef.current) {
+        const focusable = dialogRef.current.querySelectorAll(
+          'button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
 
-  // Clicking the left half of the image goes back, right half advances
-  const handleImageClick = (e) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const clickX = e.clientX - rect.left;
-    if (clickX < rect.width / 2) onPrev();
-    else onNext();
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [onPrev, onNext, onSelect, onClose, total]);
+
+  // Pointer / Touch swipe handlers
+  const handlePointerDown = (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    dragStartRef.current = { x: e.clientX, y: e.clientY, time: Date.now() };
+    setIsDragging(true);
+  };
+
+  const handlePointerMove = (e) => {
+    if (!dragStartRef.current) return;
+    const dx = e.clientX - dragStartRef.current.x;
+    const dy = e.clientY - dragStartRef.current.y;
+    if (Math.abs(dx) > Math.abs(dy)) {
+      setDragOffset(Math.max(-140, Math.min(140, dx)));
+    }
+  };
+
+  const finishSwipe = (e) => {
+    if (!dragStartRef.current) return;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const dx = e.clientX - dragStartRef.current.x;
+    const elapsed = Date.now() - dragStartRef.current.time;
+    const wasTap = Math.abs(dx) < 8 && elapsed < 300;
+
+    if (Math.abs(dx) > 48 && total > 1) {
+      if (dx > 0) onPrev();
+      else onNext();
+    } else if (wasTap && total > 1) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (e.clientX - rect.left < rect.width / 2) onPrev();
+      else onNext();
+    }
+
+    dragStartRef.current = null;
+    setIsDragging(false);
+    setDragOffset(0);
+  };
+
+  const cancelSwipe = (e) => {
+    if (e?.currentTarget?.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragStartRef.current = null;
+    setIsDragging(false);
+    setDragOffset(0);
   };
 
   return (
     <div
-      className="lightbox animate-fade-in"
+      ref={dialogRef}
+      className="hm-lightbox"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label={`Frame ${frame.frame_index + 1} of ${total}, ${frame.prediction} prediction`}
+      aria-label={`Frame ${frame.frame_index + 1} full size heatmap viewer`}
     >
-      <div className="lightbox__inner" onClick={(e) => e.stopPropagation()}>
-        {/* Top bar */}
-        <div className="lightbox__topbar">
-          <span className="lightbox__counter font-mono">
-            {index + 1} / {total}
-          </span>
-          <button className="lightbox__close" onClick={onClose} aria-label="Close">
-            <X size={20} strokeWidth={1.5} />
-          </button>
-        </div>
+      <button
+        ref={closeBtnRef}
+        type="button"
+        className="hm-lb-close"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        aria-label="Close full-size viewer (Escape)"
+      >
+        <X size={18} strokeWidth={1.8} />
+      </button>
 
-        {/* Navigation arrows */}
+      {total > 1 && (
         <button
-          className="lightbox__nav lightbox__nav--prev"
-          onClick={(e) => { e.stopPropagation(); onPrev(); }}
+          type="button"
+          className="hm-lb-nav hm-lb-nav--prev"
+          onClick={(e) => {
+            e.stopPropagation();
+            onPrev();
+          }}
           aria-label="Previous frame"
         >
-          <ChevronLeft size={28} />
+          <ChevronLeft size={22} strokeWidth={1.6} />
         </button>
-        <button
-          className="lightbox__nav lightbox__nav--next"
-          onClick={(e) => { e.stopPropagation(); onNext(); }}
-          aria-label="Next frame"
-        >
-          <ChevronRight size={28} />
-        </button>
+      )}
 
-        {/* Image */}
-        <div className="lightbox__media">
+      <figure className="hm-lb-figure" onClick={(e) => e.stopPropagation()}>
+        <div
+          className={`hm-lb-img-frame${isDragging ? ' is-dragging' : ''}`}
+          style={{
+            transform: dragOffset ? `translateX(${dragOffset}px)` : undefined,
+          }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finishSwipe}
+          onPointerCancel={cancelSwipe}
+        >
           <img
             key={frame.frame_index}
             src={`data:image/png;base64,${frame.heatmap_b64}`}
-            alt={`Frame ${frame.frame_index + 1} Grad‑CAM heatmap`}
-            className="lightbox__img animate-fade-in"
-            onClick={handleImageClick}
+            alt={`Frame ${frame.frame_index + 1} Grad-CAM heatmap — ${frame.prediction} with ${pct}% probability`}
+            className="hm-lb-img"
+            draggable={false}
           />
         </div>
 
-        {/* Meta */}
-        <div className="lightbox__meta">
-          <span className="lightbox__meta-item">
-            <span className="lightbox__meta-label">Frame</span>
-            <span className="font-mono">{frame.frame_index + 1} / {total}</span>
+        <figcaption className="hm-lb-caption" aria-live="polite">
+          <span className="hm-lb-caption__frame">
+            Frame {frame.frame_index + 1} of {totalAllFrames}
           </span>
-          <span
-            className="lightbox__meta-item"
-            style={{ color: isFake ? 'var(--accent-fake)' : 'var(--accent-real)' }}
-          >
-            <span className="lightbox__meta-label">Prediction</span>
-            <span className="font-mono">{frame.prediction}</span>
+          <span className="hm-lb-caption__sep" aria-hidden="true">·</span>
+          <span className={`hm-lb-caption__verdict ${isFake ? 'is-fake' : 'is-real'}`}>
+            {frame.prediction}
           </span>
-          <span className="lightbox__meta-item">
-            <span className="lightbox__meta-label">P(fake)</span>
-            <span className="font-mono">{pct}%</span>
-          </span>
-        </div>
+          <span className="hm-lb-caption__sep" aria-hidden="true">·</span>
+          <span className="hm-lb-caption__prob">{pct}%</span>
+        </figcaption>
+      </figure>
 
-        {/* Filmstrip */}
-        <div className="lightbox__filmstrip" ref={filmstripRef}>
-          {frames.map((f, i) => (
-            <button
-              key={f.frame_index}
-              data-active={i === index}
-              className={`lightbox__thumb ${i === index ? 'is-active' : ''}`}
-              onClick={(e) => { e.stopPropagation(); onJump(i); }}
-              aria-label={`Go to frame ${f.frame_index + 1}`}
-              aria-current={i === index}
-            >
-              <img
-                src={`data:image/png;base64,${f.heatmap_b64}`}
-                alt=""
-                loading="lazy"
-              />
-            </button>
-          ))}
-        </div>
-      </div>
+      {total > 1 && (
+        <button
+          type="button"
+          className="hm-lb-nav hm-lb-nav--next"
+          onClick={(e) => {
+            e.stopPropagation();
+            onNext();
+          }}
+          aria-label="Next frame"
+        >
+          <ChevronRight size={22} strokeWidth={1.6} />
+        </button>
+      )}
     </div>
   );
 }
 
-// ─── Styles ──────────────────────────────────────────────────────────────
+// ─── Scoped Minimalist Styles ────────────────────────────────────────────
 
-const style = document.createElement('style');
-style.textContent = `
-  .heatmap-section {
-    background: #ffffff;
-    border-top: 1px solid rgba(15, 23, 42, 0.08);
-    padding: 40px 0 0;
-    margin-bottom: 48px;
-  }
-
-  .heatmap-header {
-    margin-bottom: 24px;
-  }
-
-  .section-eyebrow {
-    font-family: "SF Mono", "IBM Plex Mono", monospace;
-    font-size: 11px;
-    letter-spacing: 2px;
-    text-transform: uppercase;
-    color: #000000;
-    margin: 0 0 8px;
-    font-weight: 500;
-  }
-
-  .section-title {
-    font-family: "SF Pro Display", "Inter", -apple-system, sans-serif;
-    font-size: clamp(1.6rem, 4vw, 2.2rem);
-    font-weight: 200;
-    letter-spacing: -1px;
-    color: #000000;
-    margin: 0 0 8px;
-  }
-
-  .section-sub {
-    font-size: 14px;
-    font-weight: 300;
-    color: #000000;
-    line-height: 1.6;
-    max-width: 560px;
-    margin: 0;
-  }
-  .section-sub strong {
-    font-weight: 600;
-    color: #000000;
-  }
-
-  .heatmap-controls {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 12px;
-    margin-bottom: 28px;
-  }
-
-  .heatmap-filters {
-    display: flex;
-    gap: 6px;
-  }
-
-  .heatmap-filter-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 14px;
-    border-radius: 999px;
-    border: 1px solid rgba(15, 23, 42, 0.1);
-    background: #ffffff;
-    color: #000000;
-    font-family: "SF Mono", "IBM Plex Mono", monospace;
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.2s ease;
-  }
-  .heatmap-filter-btn:hover {
-    background: rgba(15, 23, 42, 0.03);
-  }
-  .heatmap-filter-btn__count {
-    font-size: 10.5px;
-    color: #000000;
-  }
-  .heatmap-filter-btn.is-active .heatmap-filter-btn__count {
-    color: inherit;
-    opacity: 0.75;
-  }
-
-  .heatmap-filter-btn--all.is-active {
-    background: #000000;
-    border-color: #000000;
-    color: #fff;
-  }
-  .heatmap-filter-btn--fake.is-active {
-    background: rgba(0, 0, 0, 0.04);
-    border-color: rgba(0, 0, 0, 0.2);
-    color: #000000;
-  }
-  .heatmap-filter-btn--real.is-active {
-    background: rgba(0, 0, 0, 0.04);
-    border-color: rgba(0, 0, 0, 0.2);
-    color: #000000;
-  }
-
-  .heatmap-sort-select {
-    padding: 6px 12px;
-    border-radius: 999px;
-    border: 1px solid rgba(15, 23, 42, 0.1);
-    background: #ffffff;
-    color: #000000;
-    font-family: "SF Mono", "IBM Plex Mono", monospace;
-    font-size: 12px;
-    cursor: pointer;
-    outline: none;
-    transition: border-color 0.2s;
-  }
-  .heatmap-sort-select:focus {
-    border-color: #000000;
-  }
-
-  .heatmap-empty {
-    font-size: 13px;
-    color: #000000;
-    padding: 32px 0;
-    text-align: center;
-  }
-
-  .heatmap-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 16px;
-  }
-
-  .heatmap-cell {
-    background: #ffffff;
-    border-radius: var(--radius-sm, 10px);
-    overflow: hidden;
-    cursor: pointer;
-    transition: transform 0.25s cubic-bezier(0.2, 0, 0, 1), box-shadow 0.25s ease;
-    border: 1px solid rgba(15, 23, 42, 0.08);
-    position: relative;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .heatmap-cell--fake {
-    border-color: rgba(15, 23, 42, 0.12);
-  }
-  .heatmap-cell--real {
-    border-color: rgba(15, 23, 42, 0.12);
-  }
-  .heatmap-cell:hover {
-    transform: translateY(-4px) scale(1.02);
-    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.08);
-    z-index: 2;
-  }
-  .heatmap-cell--fake:hover {
-    border-color: rgba(15, 23, 42, 0.24);
-  }
-  .heatmap-cell--real:hover {
-    border-color: rgba(15, 23, 42, 0.24);
-  }
-
-  .heatmap-cell__img-wrap {
-    position: relative;
-    aspect-ratio: 1;
-    overflow: hidden;
-  }
-  .heatmap-cell__img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-    transition: transform 0.4s ease;
-  }
-  .heatmap-cell:hover .heatmap-cell__img {
-    transform: scale(1.06);
-  }
-
-  .heatmap-cell__hover {
-    position: absolute;
-    inset: 0;
-    background: rgba(255, 255, 255, 0.62);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #000000;
-    opacity: 0;
-    transition: opacity 0.25s ease;
-  }
-  .heatmap-cell:hover .heatmap-cell__hover {
-    opacity: 1;
-  }
-
-  .heatmap-cell__badge {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    font-family: "SF Mono", "IBM Plex Mono", monospace;
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: 0.5px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    text-transform: uppercase;
-    background: rgba(255, 255, 255, 0.92);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-    border: 1px solid rgba(0,0,0,0.06);
-  }
-  .heatmap-cell__badge--fake {
-    color: #000000;
-  }
-  .heatmap-cell__badge--real {
-    color: #000000;
-  }
-
-  .heatmap-cell__footer {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 8px 10px;
-    border-top: 1px solid rgba(15, 23, 42, 0.08);
-    background: #ffffff;
-  }
-  .heatmap-cell__frame {
-    font-size: 10px;
-    color: #000000;
-    font-weight: 400;
-  }
-  .heatmap-cell__prob {
-    font-size: 11.5px;
-    font-weight: 600;
-    font-family: "SF Mono", "IBM Plex Mono", monospace;
-    color: #000000;
-  }
-
-  /* ── Lightbox ── */
-  .lightbox {
-    position: fixed;
-    inset: 0;
-    background: rgba(10, 10, 12, 0.92);
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
-    z-index: 999;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-    animation: fadeIn 0.2s ease;
-  }
-
-  .lightbox__inner {
-    position: relative;
-    width: min(1100px, 94vw);
-    height: min(88vh, 900px);
-    background: #0b0b0d;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 20px;
-    overflow: hidden;
-    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.5);
-    display: flex;
-    flex-direction: column;
-  }
-
-  .lightbox__topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 14px 18px;
-    flex: 0 0 auto;
-  }
-  .lightbox__counter {
-    font-size: 12px;
-    color: rgba(255, 255, 255, 0.65);
-    letter-spacing: 0.04em;
-  }
-
-  .lightbox__close {
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 50%;
-    width: 34px;
-    height: 34px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #fff;
-    cursor: pointer;
-    transition: background 0.2s, transform 0.15s;
-  }
-  .lightbox__close:hover {
-    background: rgba(255, 255, 255, 0.16);
-    transform: scale(1.05);
-  }
-
-  .lightbox__nav {
-    position: absolute;
-    top: 50%;
-    transform: translateY(-50%);
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 50%;
-    width: 44px;
-    height: 44px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #fff;
-    cursor: pointer;
-    z-index: 2;
-    transition: background 0.2s, transform 0.15s;
-  }
-  .lightbox__nav:hover {
-    background: rgba(255, 255, 255, 0.18);
-    transform: translateY(-50%) scale(1.06);
-  }
-  .lightbox__nav--prev {
-    left: 16px;
-  }
-  .lightbox__nav--next {
-    right: 16px;
-  }
-
-  .lightbox__media {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 4px 64px;
-  }
-
-  .lightbox__img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    display: block;
-    border-radius: 10px;
-    cursor: pointer;
-    image-rendering: -webkit-optimize-contrast;
-  }
-
-  .lightbox__meta {
-    display: flex;
-    justify-content: center;
-    padding: 12px 22px;
-    gap: 28px;
-    flex: 0 0 auto;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-  }
-  .lightbox__meta-item {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    font-size: 13px;
-    color: rgba(255, 255, 255, 0.85);
-  }
-  .lightbox__meta-label {
-    font-size: 10.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: rgba(255, 255, 255, 0.45);
-  }
-  .lightbox__meta-item .font-mono {
-    font-weight: 500;
-    font-family: "SF Mono", "IBM Plex Mono", monospace;
-  }
-
-  .lightbox__filmstrip {
-    display: flex;
-    gap: 8px;
-    padding: 10px 14px 14px;
-    overflow-x: auto;
-    flex: 0 0 auto;
-    scrollbar-width: thin;
-  }
-  .lightbox__thumb {
-    flex: 0 0 auto;
-    width: 52px;
-    height: 52px;
-    border-radius: 8px;
-    overflow: hidden;
-    border: 2px solid transparent;
-    padding: 0;
-    cursor: pointer;
-    opacity: 0.55;
-    transition: opacity 0.2s, border-color 0.2s, transform 0.15s;
-  }
-  .lightbox__thumb:hover {
-    opacity: 0.85;
-    transform: translateY(-2px);
-  }
-  .lightbox__thumb.is-active {
-    opacity: 1;
-    border-color: #fff;
-  }
-  .lightbox__thumb img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-  }
-
-  @media (max-width: 640px) {
-    .lightbox__inner {
-      width: 100vw;
-      height: 100vh;
-      border-radius: 0;
+const STYLE_ID = 'hm-explainability-styles';
+if (typeof document !== 'undefined' && !document.getElementById(STYLE_ID)) {
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = `
+    /* ── Section Container ── */
+    .hm-section {
+      background: #ffffff;
+      border-top: 1px solid rgba(0, 0, 0, 0.08);
+      padding: 40px 0 0;
+      margin-bottom: 56px;
     }
-    .lightbox__media {
-      padding: 4px 44px;
-    }
-    .lightbox__nav {
-      width: 38px;
-      height: 38px;
-    }
-    .lightbox__nav--prev { left: 8px; }
-    .lightbox__nav--next { right: 8px; }
-    .lightbox__meta {
-      gap: 16px;
+
+    .hm-header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
       flex-wrap: wrap;
+      gap: 20px;
+      margin-bottom: 24px;
     }
-  }
 
-  /* ── Animations ── */
-  @keyframes fadeIn {
-    from { opacity: 0; }
-    to { opacity: 1; }
-  }
-  @keyframes fadeUp {
-    from { opacity: 0; transform: translateY(12px); }
-    to { opacity: 1; transform: translateY(0); }
-  }
-  .animate-fade-up {
-    animation: fadeUp 0.5s ease both;
-  }
-  .animate-fade-in {
-    animation: fadeIn 0.25s ease both;
-  }
-`;
-document.head.appendChild(style);
+    .hm-header__copy {
+      max-width: 540px;
+    }
+
+    .hm-eyebrow {
+      font-family: "SF Mono", "Space Mono", "IBM Plex Mono", monospace;
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: #6e6e73;
+      margin: 0 0 8px;
+      font-weight: 500;
+    }
+
+    .hm-title {
+      font-family: "SF Pro Display", "Inter", "DM Sans", -apple-system, sans-serif;
+      font-size: clamp(1.6rem, 3.6vw, 2.2rem);
+      font-weight: 200;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+      color: #1d1d1f;
+      margin: 0 0 8px;
+    }
+
+    .hm-sub {
+      font-size: 14px;
+      font-weight: 300;
+      color: #6e6e73;
+      line-height: 1.6;
+      margin: 0;
+    }
+
+    /* ── Inline Color Scale ── */
+    .hm-legend {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding-bottom: 4px;
+    }
+    .hm-legend__bar {
+      width: 72px;
+      height: 5px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2563eb 0%, #06b6d4 35%, #facc15 68%, #d14343 100%);
+    }
+    .hm-legend__label {
+      font-size: 11px;
+      color: #6e6e73;
+      font-weight: 400;
+    }
+
+    /* ── Controls ── */
+    .hm-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    .hm-filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .hm-filter-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 34px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 0.5px solid rgba(0, 0, 0, 0.12);
+      background: transparent;
+      color: #1d1d1f;
+      font-family: "SF Pro Text", "Inter", "DM Sans", sans-serif;
+      font-size: 12.5px;
+      font-weight: 400;
+      cursor: pointer;
+      transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+    .hm-filter-btn:hover {
+      background: rgba(0, 0, 0, 0.03);
+      border-color: rgba(0, 0, 0, 0.22);
+    }
+    .hm-filter-btn:focus-visible {
+      outline: 2px solid #1d1d1f;
+      outline-offset: 2px;
+    }
+
+    .hm-filter-btn__count {
+      font-family: "SF Mono", "Space Mono", monospace;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: #6e6e73;
+    }
+
+    .hm-filter-btn--all.is-active {
+      background: #1d1d1f;
+      border-color: #1d1d1f;
+      color: #ffffff;
+    }
+    .hm-filter-btn--all.is-active .hm-filter-btn__count {
+      color: rgba(255, 255, 255, 0.72);
+    }
+
+    .hm-filter-btn--fake.is-active {
+      background: rgba(209, 67, 67, 0.08);
+      border-color: rgba(209, 67, 67, 0.45);
+      color: #b91c1c;
+      font-weight: 500;
+    }
+    .hm-filter-btn--fake.is-active .hm-filter-btn__count {
+      color: #b91c1c;
+    }
+
+    .hm-filter-btn--real.is-active {
+      background: rgba(29, 122, 76, 0.08);
+      border-color: rgba(29, 122, 76, 0.45);
+      color: #1D7A4C;
+      font-weight: 500;
+    }
+    .hm-filter-btn--real.is-active .hm-filter-btn__count {
+      color: #1D7A4C;
+    }
+
+    .hm-sort-select {
+      min-height: 34px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 0.5px solid rgba(0, 0, 0, 0.12);
+      background: #ffffff;
+      color: #1d1d1f;
+      font-family: "SF Pro Text", "Inter", "DM Sans", sans-serif;
+      font-size: 12.5px;
+      cursor: pointer;
+      outline: none;
+      transition: border-color 0.16s ease;
+    }
+    .hm-sort-select:hover,
+    .hm-sort-select:focus-visible {
+      border-color: rgba(0, 0, 0, 0.35);
+    }
+
+    /* ── Empty State ── */
+    .hm-empty {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 6px;
+      padding: 44px 20px;
+      border-radius: 14px;
+      border: 0.5px dashed rgba(0, 0, 0, 0.14);
+      background: #fafafa;
+    }
+    .hm-empty__title {
+      font-size: 14px;
+      font-weight: 500;
+      color: #1d1d1f;
+      margin: 0;
+    }
+    .hm-empty__desc {
+      font-size: 13px;
+      font-weight: 300;
+      color: #6e6e73;
+      max-width: 360px;
+      margin: 0 0 8px;
+    }
+    .hm-empty__btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 0.5px solid rgba(0, 0, 0, 0.15);
+      background: #ffffff;
+      color: #1d1d1f;
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .hm-empty__btn:hover {
+      background: rgba(0, 0, 0, 0.03);
+    }
+
+    /* ── Clean 4-Column Grid ── */
+    .hm-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 18px;
+    }
+
+    .hm-cell {
+      background: #ffffff;
+      border-radius: 12px;
+      overflow: hidden;
+      cursor: pointer;
+      border: 0.5px solid rgba(0, 0, 0, 0.1);
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      text-align: left;
+      transition: transform 0.22s cubic-bezier(0.2, 0, 0, 1),
+                  box-shadow 0.22s ease,
+                  border-color 0.22s ease;
+    }
+    .hm-cell--fake {
+      border: 1.5px solid rgba(209, 67, 67, 0.48);
+    }
+    .hm-cell:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
+      border-color: rgba(0, 0, 0, 0.24);
+    }
+    .hm-cell--fake:hover {
+      border-color: rgba(209, 67, 67, 0.8);
+    }
+    .hm-cell:focus-visible {
+      outline: 2px solid #1d1d1f;
+      outline-offset: 2px;
+    }
+
+    .hm-cell__img-wrap {
+      position: relative;
+      aspect-ratio: 1;
+      width: 100%;
+      overflow: hidden;
+      background: #0f172a;
+    }
+    .hm-cell__img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: transform 0.35s ease;
+    }
+    .hm-cell:hover .hm-cell__img {
+      transform: scale(1.03);
+    }
+
+    .hm-cell__footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 100%;
+      padding: 9px 11px;
+      background: #ffffff;
+      border-top: 0.5px solid rgba(0, 0, 0, 0.06);
+    }
+    .hm-cell__frame {
+      font-size: 12px;
+      color: #6e6e73;
+      font-weight: 400;
+      font-variant-numeric: tabular-nums;
+    }
+    .hm-cell__status {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 500;
+      font-family: "SF Mono", "Space Mono", monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .hm-cell__status.is-fake {
+      color: #b91c1c;
+    }
+    .hm-cell__status.is-real {
+      color: #1D7A4C;
+    }
+    .hm-cell__dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    /* ── Minimalist Frosted-Glass Lightbox ── */
+    .hm-lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      width: 100vw;
+      height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px clamp(64px, 8vw, 96px);
+      background-color: rgba(248, 250, 252, 0.56);
+      backdrop-filter: blur(32px) saturate(140%);
+      -webkit-backdrop-filter: blur(32px) saturate(140%);
+      animation: hmLightboxFade 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+      overscroll-behavior: contain;
+    }
+
+    .hm-lb-close {
+      position: fixed;
+      top: 20px;
+      right: clamp(14px, 3vw, 28px);
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: 1px solid rgba(15, 23, 42, 0.1);
+      background: rgba(255, 255, 255, 0.92);
+      color: #1d1d1f;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 3;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+      transition: background 0.15s ease, transform 0.15s ease;
+    }
+    .hm-lb-close:hover {
+      background: #ffffff;
+      transform: scale(1.06);
+    }
+    .hm-lb-close:focus-visible {
+      outline: 2px solid #1d1d1f;
+      outline-offset: 2px;
+    }
+
+    .hm-lb-figure {
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      max-width: 100%;
+      max-height: 100%;
+    }
+
+    .hm-lb-img-frame {
+      position: relative;
+      width: min(720px, calc(100vw - 140px), calc(100dvh - 130px));
+      aspect-ratio: 1;
+      border-radius: 16px;
+      overflow: hidden;
+      background: transparent;
+      box-shadow:
+        0 28px 72px rgba(15, 23, 42, 0.22),
+        0 0 0 1px rgba(15, 23, 42, 0.08);
+      cursor: grab;
+      touch-action: pan-y;
+      user-select: none;
+      transition: transform 0.22s cubic-bezier(0.2, 0, 0, 1);
+    }
+    .hm-lb-img-frame.is-dragging {
+      cursor: grabbing;
+      transition: none;
+    }
+
+    .hm-lb-img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      animation: hmImageSwap 0.18s ease-out both;
+    }
+
+    .hm-lb-caption {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 18px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.94);
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.1);
+      font-size: 13px;
+      color: #1d1d1f;
+      font-variant-numeric: tabular-nums;
+    }
+    .hm-lb-caption__sep {
+      color: rgba(15, 23, 42, 0.25);
+    }
+    .hm-lb-caption__verdict {
+      font-family: "SF Mono", "Space Mono", monospace;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+    .hm-lb-caption__verdict.is-fake {
+      color: #b91c1c;
+    }
+    .hm-lb-caption__verdict.is-real {
+      color: #1D7A4C;
+    }
+    .hm-lb-caption__prob {
+      font-family: "SF Mono", "Space Mono", monospace;
+      font-weight: 500;
+    }
+
+    .hm-lb-nav {
+      position: fixed;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: 1px solid rgba(15, 23, 42, 0.1);
+      background: rgba(255, 255, 255, 0.92);
+      color: #1d1d1f;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 3;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+      transition: background 0.15s ease, transform 0.15s ease;
+    }
+    .hm-lb-nav:hover {
+      background: #ffffff;
+      transform: translateY(-50%) scale(1.06);
+    }
+    .hm-lb-nav:focus-visible {
+      outline: 2px solid #1d1d1f;
+      outline-offset: 2px;
+    }
+    .hm-lb-nav--prev { left: clamp(12px, 3vw, 28px); }
+    .hm-lb-nav--next { right: clamp(12px, 3vw, 28px); }
+
+    /* ── Animations & Reduced Motion ── */
+    @keyframes hmLightboxFade {
+      from {
+        opacity: 0;
+        background-color: rgba(248, 250, 252, 0);
+        backdrop-filter: blur(0px) saturate(100%);
+        -webkit-backdrop-filter: blur(0px) saturate(100%);
+      }
+      to {
+        opacity: 1;
+        background-color: rgba(248, 250, 252, 0.56);
+        backdrop-filter: blur(32px) saturate(140%);
+        -webkit-backdrop-filter: blur(32px) saturate(140%);
+      }
+    }
+    @keyframes hmImageSwap {
+      from { opacity: 0.45; }
+      to { opacity: 1; }
+    }
+
+    @media (max-width: 640px) {
+      .hm-grid {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 12px;
+      }
+      .hm-lightbox {
+        padding: 20px 14px;
+      }
+      .hm-lb-img-frame {
+        width: min(92vw, calc(100dvh - 130px));
+        border-radius: 12px;
+      }
+      .hm-lb-nav {
+        width: 38px;
+        height: 38px;
+      }
+      .hm-lb-nav--prev { left: 8px; }
+      .hm-lb-nav--next { right: 8px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .hm-lightbox,
+      .hm-lb-img,
+      .hm-cell,
+      .hm-cell__img,
+      .hm-lb-img-frame {
+        animation: none !important;
+        transition: none !important;
+      }
+    }
+  `;
+  document.head.appendChild(style);
+}

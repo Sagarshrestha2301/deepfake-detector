@@ -1,60 +1,65 @@
 /**
  * FrameChart.jsx
  * Recharts bar chart — P(fake) per frame.
- * Bars coloured red if prediction=FAKE, green if REAL.
- * Reference line at threshold (0.5).
- *
- * Props:
- *   frames: FrameResult[]   (see api.js typedef)
- *   threshold: number       default 0.5
+ * Bars coloured crimson if prediction=FAKE, emerald if REAL.
+ * Clicking a bar opens that frame's Grad-CAM heatmap in full size.
  */
 
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid,
   Tooltip, ReferenceLine, Cell, ResponsiveContainer
-} from 'recharts'
+} from 'recharts';
 
-const FAKE_COLOR = '#ef4444'
-const REAL_COLOR = '#22c55e'
+const FAKE_COLOR = '#D14343';
+const REAL_COLOR = '#1D7A4C';
 
-function CustomTooltip({ active, payload }) {
-  if (!active || !payload?.length) return null
-  const d = payload[0].payload
-  const isFake = d.prediction === 'FAKE'
+function CustomTooltip({ active, payload, clickable }) {
+  if (!active || !payload?.length) return null;
+  const d = payload[0].payload;
+  const isFake = d.prediction === 'FAKE';
   return (
-    <div className="chart-tooltip">
-      <p className="chart-tooltip__title">Frame {d.frame_index + 1}</p>
-      <p className="chart-tooltip__row">
+    <div className="fc-tooltip">
+      <p className="fc-tooltip__title">Frame {d.frame_index + 1}</p>
+      <p className="fc-tooltip__row">
         <span>P(fake)</span>
         <span
-          style={{ color: isFake ? FAKE_COLOR : REAL_COLOR }}
+          style={{ color: isFake ? FAKE_COLOR : REAL_COLOR, fontWeight: 600 }}
           className="font-mono"
         >
           {(d.fake_prob * 100).toFixed(1)}%
         </span>
       </p>
-      <p className="chart-tooltip__row">
+      <p className="fc-tooltip__row">
         <span>Prediction</span>
-        <span style={{ color: isFake ? FAKE_COLOR : REAL_COLOR }}>
+        <span style={{ color: isFake ? FAKE_COLOR : REAL_COLOR, fontWeight: 600 }}>
           {d.prediction}
         </span>
       </p>
+      {clickable && (
+        <p className="fc-tooltip__hint">Click bar to inspect heatmap</p>
+      )}
     </div>
-  )
+  );
 }
 
-export function FrameChart({ frames, threshold = 0.5 }) {
-  const data = frames.map((f) => ({ ...f }))
+export function FrameChart({ frames, threshold = 0.5, onSelectFrame }) {
+  const data = frames.map((f) => ({ ...f }));
+  const clickable = typeof onSelectFrame === 'function';
 
   return (
-    <div className="frame-chart animate-fade-up">
-      <h3 className="section-title">Per-Frame Fake Probability</h3>
-      <p className="section-sub">
-        Each bar = one of {frames.length} evenly-spaced frames. Red bars exceed
-        the decision threshold ({(threshold * 100).toFixed(0)}%).
-      </p>
+    <div className="fc-card">
+      <div className="fc-header">
+        <div>
+          <h3 className="fc-title">Per-Frame Fake Probability</h3>
+          <p className="fc-sub">
+            {frames.length} evenly-spaced frames. Bars above the{' '}
+            {(threshold * 100).toFixed(0)}% threshold are flagged FAKE
+            {clickable ? ' — click any bar to inspect its heatmap.' : '.'}
+          </p>
+        </div>
+      </div>
 
-      <div className="frame-chart__inner">
+      <div className="fc-inner">
         <ResponsiveContainer width="100%" height={220}>
           <BarChart
             data={data}
@@ -67,7 +72,7 @@ export function FrameChart({ frames, threshold = 0.5 }) {
             />
             <XAxis
               dataKey="frame_index"
-              tick={{ fill: '#000000', fontSize: 11, fontFamily: 'SF Mono' }}
+              tick={{ fill: '#4b5563', fontSize: 11, fontFamily: 'SF Mono, Space Mono, monospace' }}
               tickFormatter={(v) => `F${v + 1}`}
               axisLine={false}
               tickLine={false}
@@ -75,30 +80,44 @@ export function FrameChart({ frames, threshold = 0.5 }) {
             <YAxis
               domain={[0, 1]}
               tickFormatter={(v) => `${(v * 100).toFixed(0)}%`}
-              tick={{ fill: '#000000', fontSize: 11, fontFamily: 'SF Mono' }}
+              tick={{ fill: '#4b5563', fontSize: 11, fontFamily: 'SF Mono, Space Mono, monospace' }}
               axisLine={false}
               tickLine={false}
             />
-            <Tooltip content={<CustomTooltip />} cursor={{ fill: 'rgba(15,23,42,0.04)' }} />
+            <Tooltip
+              content={<CustomTooltip clickable={clickable} />}
+              cursor={{ fill: 'rgba(15,23,42,0.04)' }}
+            />
             <ReferenceLine
               y={threshold}
-              stroke="rgba(245,158,11,0.8)"
+              stroke="rgba(217,119,6,0.85)"
               strokeDasharray="5 4"
               strokeWidth={1.5}
               label={{
-                value: 'threshold',
-                position: 'right',
-                fill: '#f59e0b',
+                value: `${(threshold * 100).toFixed(0)}% threshold`,
+                position: 'insideTopRight',
+                fill: '#b45309',
                 fontSize: 11,
-                fontFamily: 'SF Mono'
+                fontFamily: 'SF Mono, Space Mono, monospace',
               }}
             />
-            <Bar dataKey="fake_prob" radius={[3, 3, 0, 0]} maxBarSize={32}>
+            <Bar
+              dataKey="fake_prob"
+              radius={[3, 3, 0, 0]}
+              maxBarSize={32}
+              onClick={(entry) => {
+                const idx = entry?.payload?.frame_index ?? entry?.frame_index;
+                if (clickable && idx != null) {
+                  onSelectFrame(idx);
+                }
+              }}
+              style={{ cursor: clickable ? 'pointer' : 'default' }}
+            >
               {data.map((entry, index) => (
                 <Cell
                   key={`cell-${index}`}
                   fill={entry.prediction === 'FAKE' ? FAKE_COLOR : REAL_COLOR}
-                  fillOpacity={0.85}
+                  fillOpacity={0.86}
                 />
               ))}
             </Bar>
@@ -107,86 +126,101 @@ export function FrameChart({ frames, threshold = 0.5 }) {
       </div>
 
       {/* Legend */}
-      <div className="chart-legend">
-        <span className="chart-legend__item chart-legend__item--fake">FAKE frame</span>
-        <span className="chart-legend__item chart-legend__item--real">REAL frame</span>
-        <span className="chart-legend__item chart-legend__item--thresh">Decision threshold</span>
+      <div className="fc-legend">
+        <span className="fc-legend__item fc-legend__item--fake">FAKE frame</span>
+        <span className="fc-legend__item fc-legend__item--real">REAL frame</span>
+        <span className="fc-legend__item fc-legend__item--thresh">Decision threshold</span>
       </div>
     </div>
-  )
+  );
 }
 
-/* ---- Styles --------------------------------------------------- */
-const style = document.createElement('style')
-style.textContent = `
-  .frame-chart {
-    background: rgba(255, 255, 255, 0.92);
-    border: 1px solid rgba(15, 23, 42, 0.08);
-    border-radius: 24px;
-    padding: 24px 28px 22px;
-    margin-bottom: 32px;
-    box-shadow: 0 18px 48px rgba(15, 23, 42, 0.05);
-  }
-  .frame-chart__inner { margin-top: 20px; }
+/* ---- Scoped Styles --------------------------------------------------- */
+const STYLE_ID = 'fc-frame-chart-styles';
+if (typeof document !== 'undefined' && !document.getElementById(STYLE_ID)) {
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = `
+    .fc-card {
+      background: #ffffff;
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      border-radius: 16px;
+      padding: 24px 28px 22px;
+      margin-bottom: 32px;
+    }
+    .fc-inner { margin-top: 20px; }
 
-  .chart-tooltip {
-    background: rgba(255, 255, 255, 0.96);
-    border: 1px solid rgba(15, 23, 42, 0.1);
-    border-radius: 14px;
-    padding: 10px 14px;
-    font-size: 13px;
-    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.12);
-  }
-  .chart-tooltip__title {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: #000000;
-    margin-bottom: 6px;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
-  .chart-tooltip__row {
-    display: flex;
-    justify-content: space-between;
-    gap: 20px;
-    color: #000000;
-  }
+    .fc-tooltip {
+      background: rgba(255, 255, 255, 0.98);
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13px;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.1);
+    }
+    .fc-tooltip__title {
+      font-family: "SF Mono", "Space Mono", monospace;
+      font-size: 11px;
+      color: #6e6e73;
+      margin-bottom: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .fc-tooltip__row {
+      display: flex;
+      justify-content: space-between;
+      gap: 20px;
+      color: #1d1d1f;
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-tooltip__hint {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(0, 0, 0, 0.06);
+      font-size: 11px;
+      color: #6e6e73;
+    }
 
-  .chart-legend {
-    display: flex;
-    gap: 16px;
-    margin-top: 12px;
-    flex-wrap: wrap;
-  }
-  .chart-legend__item {
-    font-size: 11px;
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    color: #000000;
-  }
-  .chart-legend__item::before {
-    content: '';
-    width: 10px; height: 10px;
-    border-radius: 2px;
-    display: inline-block;
-  }
-  .chart-legend__item--fake::before  { background: #ef4444; }
-  .chart-legend__item--real::before  { background: #22c55e; }
-  .chart-legend__item--thresh::before{ background: #f59e0b; }
+    .fc-legend {
+      display: flex;
+      gap: 16px;
+      margin-top: 14px;
+      flex-wrap: wrap;
+    }
+    .fc-legend__item {
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: #6e6e73;
+    }
+    .fc-legend__item::before {
+      content: '';
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+    .fc-legend__item--fake::before   { background: #D14343; }
+    .fc-legend__item--real::before   { background: #1D7A4C; }
+    .fc-legend__item--thresh::before { background: #d97706; }
 
-  .section-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: #000000;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    font-family: var(--font-mono);
-  }
-  .section-sub {
-    font-size: 13px;
-    color: #000000;
-    margin-top: 4px;
-  }
-`
-document.head.appendChild(style)
+    .fc-title {
+      font-size: 12px;
+      font-weight: 500;
+      color: #1d1d1f;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      font-family: "SF Mono", "Space Mono", monospace;
+      margin: 0;
+    }
+    .fc-sub {
+      font-size: 13.5px;
+      font-weight: 300;
+      color: #6e6e73;
+      margin-top: 6px;
+      line-height: 1.5;
+    }
+  `;
+  document.head.appendChild(style);
+}

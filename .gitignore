@@ -25,3 +25,6 @@ dist-ssr
 
 .vercel
 src/App copy.jsx
+# Nested backend repo (pushed separately) and local tooling
+deepfake-detection-api/
+.claude/
