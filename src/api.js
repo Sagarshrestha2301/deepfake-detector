@@ -1,15 +1,16 @@
 /**
  * api.js
  * Thin Axios wrapper around the FastAPI backend.
- * Routes directly to ngrok tunnel URL.
+ * Routes directly to the Hugging Face Space by default.
  */
 
 import axios from 'axios'
 
-// Local backend by default; override with VITE_API_BASE_URL (e.g. in .env.local).
-const BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+// Hosted backend by default; override with VITE_API_BASE_URL (e.g. in .env.local)
+// to point at a local server: VITE_API_BASE_URL=http://127.0.0.1:8000
+const BASE_URL = import.meta.env.VITE_API_BASE_URL || 'https://itsmesagar-deepfake-detection-api.hf.space'
+// const BASE_URL = 'http://127.0.0.1:8000'
 // const BASE_URL = 'https://unstable-mothproof-chafe.ngrok-free.dev'
-// const BASE_URL = 'https://itsmesagar-deepfake-detection-api.hf.space'
 
 const client = axios.create({
   baseURL: BASE_URL,

@@ -41,8 +41,9 @@ npm install
 npm run dev          # http://localhost:5173
 ```
 
-`src/api.js` defaults to `http://127.0.0.1:8000`. To point it somewhere else (HF Space, ngrok),
-create `.env.local` with `VITE_API_BASE_URL=https://your-backend` and restart `npm run dev`.
+`src/api.js` defaults to the hosted backend at `https://itsmesagar-deepfake-detection-api.hf.space`. To point it
+at a local server instead, create `.env.local` with `VITE_API_BASE_URL=http://127.0.0.1:8000` and
+restart `npm run dev`.
 
 ## Notes
 
